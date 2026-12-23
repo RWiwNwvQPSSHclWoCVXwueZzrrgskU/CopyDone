@@ -293,19 +293,30 @@ final class CopyModel: ObservableObject {
         if let type = UTType(filenameExtension: "sha256") { panel.allowedContentTypes = [type] }
         panel.message = "Choose the checksums file saved with a copy"
         if panel.runModal() == .OK, let file = panel.url {
-            check(file)
+            check(file, copyNumber: copyThatSaved(file)?.number)
+        }
+    }
+
+    /// The copy in the list that saved this checksums file, if it's still there.
+    private func copyThatSaved(_ file: URL) -> CopyJob? {
+        let path = file.resolvingSymlinksInPath().path
+        return jobs.first { job in
+            let names = job.report?.checksumFiles ?? []
+            return names.contains { name in
+                job.destination.appendingPathComponent(name).resolvingSymlinksInPath().path == path
+            }
         }
     }
 
     /// Checks the checksums saved by a finished copy, without asking for the file.
     func checkSaved(by job: CopyJob) {
         for name in job.report?.checksumFiles ?? [] {
-            check(job.destination.appendingPathComponent(name))
+            check(job.destination.appendingPathComponent(name), copyNumber: job.number)
         }
     }
 
-    private func check(_ file: URL) {
-        let job = CheckJob(number: nextCheckNumber, file: file)
+    private func check(_ file: URL, copyNumber: Int?) {
+        let job = CheckJob(number: nextCheckNumber, copyNumber: copyNumber, file: file)
         checks.insert(job, at: 0)
         job.start()
     }
@@ -315,8 +326,12 @@ final class CopyModel: ObservableObject {
     }
     var canStart: Bool { !sources.isEmpty && destination != nil }
 
-    /// Starts again from 1 once every copy has been dismissed.
-    private var nextNumber: Int { (jobs.map { $0.number }.max() ?? 0) + 1 }
+    /// Starts again from 1 once every copy, and every check of one, has been dismissed,
+    /// so a result still on screen never shares its number with a newer copy.
+    private var nextNumber: Int {
+        let used = jobs.map { $0.number } + checks.compactMap { $0.copyNumber }
+        return (used.max() ?? 0) + 1
+    }
 
     func chooseSources() {
         let panel = NSOpenPanel()
@@ -890,6 +905,7 @@ struct ListItem: Identifiable {
 final class CheckJob: ObservableObject, Identifiable {
     let id = UUID()
     let number: Int       // shown as "Check 1", "Check 2" and so on
+    let copyNumber: Int?  // the copy being checked, shown instead when it's known
     let file: URL
     let createdAt = Date()
 
@@ -900,12 +916,15 @@ final class CheckJob: ObservableObject, Identifiable {
     private let checker = ChecksumChecker()
     private var activity: NSObjectProtocol?
 
-    init(number: Int, file: URL) {
+    init(number: Int, copyNumber: Int?, file: URL) {
         self.number = number
+        self.copyNumber = copyNumber
         self.file = file
     }
 
     var isRunning: Bool { report == nil }
+
+    var label: String { copyNumber.map { "Check of Copy \($0)" } ?? "Check \(number)" }
 
     var route: String {
         var name = file.deletingPathExtension().lastPathComponent
@@ -952,8 +971,9 @@ struct CheckJobView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Text("Check \(job.number)")
+                Text(job.label)
                     .font(.caption.weight(.bold))
+                    .fixedSize()
                     .foregroundColor(.white)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Capsule().fill(job.report?.color ?? .purple))

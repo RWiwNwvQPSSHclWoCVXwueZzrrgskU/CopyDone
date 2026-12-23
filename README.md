@@ -1,4 +1,4 @@
-## Copy Done 1.3.3
+## Copy Done 1.3.4
 
 A file copier for your Mac that tells you clearly when a copy has finished, and checks that it worked.
 
@@ -72,6 +72,11 @@ To copy into protected places such as Desktop, Documents or an external drive, c
 - **Symbolic links** are copied as links, not as the files they point to.
 - Files that change during the copy may fail the check. Quit apps such as Photos before copying their libraries.
 - It copies your own files, but won't make a bootable copy of macOS.
+
+### What's new in 1.3.4
+
+- Checking a copy now says which one it was, such as **Check of Copy 2**. Checking a file from an earlier copy
+  that is no longer in the list still says **Check 1**, **Check 2** and so on.
 
 ### What's new in 1.3.3
 
