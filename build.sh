@@ -11,7 +11,7 @@ APP_NAME="Copy Done"
 EXEC_NAME="CopyDone"
 BUNDLE_ID="local.copydone"
 SOURCES=(CopyEngine.swift Checksums.swift UnfinishedCopies.swift CopyDoneApp.swift)
-VERSION="1.3"
+VERSION="1.3.3"
 MIN_MACOS="13.0"
 ARCHS=(arm64 x86_64)
 

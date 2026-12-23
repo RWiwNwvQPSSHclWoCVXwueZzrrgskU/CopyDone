@@ -1,4 +1,4 @@
-## Copy Done 1.3
+## Copy Done 1.3.3
 
 A file copier for your Mac that tells you clearly when a copy has finished, and checks that it worked.
 
@@ -16,6 +16,8 @@ its original, counts both sides, and keeps the result on screen until you dismis
 - Copies **files and folders**, including hidden files.
 - **Never overwrites or deletes your files.** If an item is already there, nothing is replaced.
 - Runs **several copies at once**, each with its own progress bar, numbered **Copy 1, Copy 2** and so on.
+- **Queue copies**, if you turn it on, makes each new copy wait its turn and start by itself when the one before it
+  finishes. Often faster with hard drives, which slow down when two copies use them at once.
 - Shows the **speed and time left**, and the file being copied.
 - **Cancel** stops straight away, partway through a file if need be, and leaves no half-finished files.
 - Checks there is **enough free space** before starting, allowing for other copies to the same drive.
@@ -70,6 +72,11 @@ To copy into protected places such as Desktop, Documents or an external drive, c
 - **Symbolic links** are copied as links, not as the files they point to.
 - Files that change during the copy may fail the check. Quit apps such as Photos before copying their libraries.
 - It copies your own files, but won't make a bootable copy of macOS.
+
+### What's new in 1.3.3
+
+- **Queue copies** switch, off by default: each new copy waits its turn and starts by itself when the one
+  before it finishes. A waiting copy shows which copy it's waiting for, and **Remove** takes it out of the queue.
 
 ### What's new in 1.3
 

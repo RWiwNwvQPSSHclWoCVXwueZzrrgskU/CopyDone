@@ -29,7 +29,7 @@ enum AboutPanel {
         "Checks every copy against its original, reading it back from the drive",
         "Counts files, folders and bytes on both sides and shows them side by side",
         "Checks there is enough free space before starting",
-        "Runs several copies at once, numbered Copy 1, Copy 2 and so on",
+        "Runs several copies at once, or queues them to run one after another",
         "Copies only what's missing when items are already there",
         "Keeps a file that differs, renamed as an older copy, instead of replacing it",
         "Remembers unfinished copies after a quit, crash or power cut",
@@ -121,6 +121,7 @@ final class CopyJob: ObservableObject, Identifiable {
     @Published var progress = CopyProgress(phase: "Starting", currentName: "", fraction: 0)
     @Published var isCancelling = false
     @Published var report: CopyReport?
+    @Published var isWaiting = false    // queued behind another copy
 
     /// Called when what needs to be remembered about this copy may have changed.
     var onChange: () -> Void = {}
@@ -206,7 +207,20 @@ final class CopyJob: ObservableObject, Identifiable {
         }
     }
 
+    /// Copying now, as opposed to waiting in the queue or finished.
+    var isActive: Bool { isRunning && !isWaiting }
+
     func cancel() {
+        if isWaiting {
+            // It never started, so there is nothing to stop.
+            isWaiting = false
+            var result = CopyReport()
+            result.cancelled = true
+            result.finishedAt = Date()
+            report = result
+            onChange()
+            return
+        }
         isCancelling = true
         engine.cancel()
     }
@@ -239,6 +253,15 @@ final class CopyModel: ObservableObject {
     /// Whether new copies save checksums. Off until you turn it on, then remembered.
     @Published var saveChecksums = UserDefaults.standard.bool(forKey: "saveChecksums") {
         didSet { UserDefaults.standard.set(saveChecksums, forKey: "saveChecksums") }
+    }
+
+    /// Whether copies wait their turn instead of running side by side. Off until
+    /// you turn it on, then remembered.
+    @Published var queueCopies = UserDefaults.standard.bool(forKey: "queueCopies") {
+        didSet {
+            UserDefaults.standard.set(queueCopies, forKey: "queueCopies")
+            startWaitingCopies()
+        }
     }
 
     private let store = UnfinishedCopies.standard
@@ -338,16 +361,48 @@ final class CopyModel: ObservableObject {
     }
 
     private func launch(_ job: CopyJob) -> Bool {
-        if let other = jobs.first(where: { $0.isRunning && conflicts(job, $0) }) {
-            startProblem = "This overlaps with a copy that is still running (\(other.title)). Start it when that one finishes."
+        // A queued copy waits until it is alone, so it may overlap with others.
+        if !queueCopies, let other = jobs.first(where: { $0.isRunning && conflicts(job, $0) }) {
+            startProblem = "This overlaps with a copy that is still running (\(other.title)). Start it when that one finishes, or turn on Queue copies."
             return false
         }
         startProblem = nil
-        job.onChange = { [weak self] in self?.saveUnfinished() }
+        job.onChange = { [weak self] in self?.jobChanged() }
         jobs.insert(job, at: 0)
-        saveUnfinished()
-        job.start()
+        if queueCopies && jobs.contains(where: { $0.isRunning && $0.id != job.id }) {
+            job.isWaiting = true
+            saveUnfinished()
+        } else {
+            saveUnfinished()
+            job.start()
+        }
         return true
+    }
+
+    private func jobChanged() {
+        saveUnfinished()
+        startWaitingCopies()
+    }
+
+    /// Starts queued copies, oldest first: one at a time with Queue copies on,
+    /// otherwise every one that doesn't overlap with a running copy.
+    private func startWaitingCopies() {
+        let waiting = jobs.filter { $0.isWaiting }.sorted { $0.createdAt < $1.createdAt }
+        for job in waiting {
+            let active = jobs.filter { $0.isActive }
+            if queueCopies {
+                if !active.isEmpty { return }
+            } else if active.contains(where: { conflicts(job, $0) }) {
+                continue
+            }
+            job.isWaiting = false
+            job.start()
+        }
+    }
+
+    /// The copy a queued copy is waiting for, to name it on screen.
+    func waitingFor(_ job: CopyJob) -> CopyJob? {
+        jobs.filter { $0.isActive }.first ?? jobs.filter { $0.isWaiting && $0.createdAt < job.createdAt }.min { $0.createdAt < $1.createdAt }
     }
 
     func dismiss(_ job: CopyJob) {
@@ -390,7 +445,8 @@ struct ContentView: View {
                         ForEach(model.items) { item in
                             switch item.kind {
                             case .copy(let job):
-                                JobView(job: job, onRetry: { model.retry(job) },
+                                JobView(job: job, waitingFor: model.waitingFor(job)?.number,
+                                        onRetry: { model.retry(job) },
                                         onCheck: { model.checkSaved(by: job) },
                                         onDismiss: { model.dismiss(job) })
                             case .check(let job):
@@ -421,12 +477,22 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .center, spacing: 12) {
-                Toggle(isOn: $model.saveChecksums) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Save checksums")
-                        Text("So the copy can be checked again later, even without the original")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: $model.saveChecksums) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Save checksums")
+                            Text("So the copy can be checked again later, even without the original")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $model.queueCopies) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Queue copies")
+                            Text("Each copy starts when the one before it finishes")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
                 .toggleStyle(.switch)
@@ -524,6 +590,7 @@ struct PickerRow: View {
 
 struct JobView: View {
     @ObservedObject var job: CopyJob
+    let waitingFor: Int?       // number of the copy this one is queued behind
     let onRetry: () -> Void
     let onCheck: () -> Void
     let onDismiss: () -> Void
@@ -535,15 +602,27 @@ struct JobView: View {
                     .font(.caption.weight(.bold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(job.report?.color ?? .accentColor))
+                    .background(Capsule().fill(job.report?.color ?? (job.isWaiting ? .gray : .accentColor)))
                 Text(job.route).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 if job.isRunning {
-                    Button("Cancel") { job.cancel() }.disabled(job.isCancelling)
+                    Button(job.isWaiting ? "Remove" : "Cancel") { job.cancel() }.disabled(job.isCancelling)
                 }
             }
             if let report = job.report {
                 ResultView(job: job, report: report, onRetry: onRetry, onCheck: onCheck, onDismiss: onDismiss)
+            } else if job.isWaiting {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 20))
+                        .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Waiting in the queue").font(.subheadline.weight(.semibold))
+                        Text(waitingFor.map { "Starts when Copy \($0) finishes" } ?? "Starts when the copy before it finishes")
+                            .font(.callout)
+                            .foregroundColor(.secondary)
+                    }
+                }
             } else {
                 ProgressSection(progress: job.progress, isCancelling: job.isCancelling)
             }
