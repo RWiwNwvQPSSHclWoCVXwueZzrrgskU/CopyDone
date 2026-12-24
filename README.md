@@ -1,4 +1,4 @@
-## Copy Done 1.3.4
+## Copy Done 1.3.5
 
 A file copier for your Mac that tells you clearly when a copy has finished, and checks that it worked.
 
@@ -50,6 +50,7 @@ its original, counts both sides, and keeps the result on screen until you dismis
 - A file that **differs** from the original is renamed and kept as an older copy, beside the new one.
 - **Remembers unfinished copies.** If the app quits, crashes or loses power partway, the copy is listed as
   **Copy interrupted** next time, ready to **Continue**.
+- Folder dates and permissions are set to match the original again, in case the earlier copy was cut off before that.
 - Each file is written under a temporary hidden name and only gets its real name once it is complete, so a file
   with its proper name is always a whole one.
 
@@ -72,6 +73,25 @@ To copy into protected places such as Desktop, Documents or an external drive, c
 - **Symbolic links** are copied as links, not as the files they point to.
 - Files that change during the copy may fail the check. Quit apps such as Photos before copying their libraries.
 - It copies your own files, but won't make a bootable copy of macOS.
+
+### What's new in 1.3.5
+
+Bug fixes only:
+
+- **Temporary files** have a name that is different for every copy, so a file of yours can never be mistaken for one
+  and removed.
+- **Renaming never replaces anything,** even a file that another app makes at the same moment, on drives that can't
+  check and rename in one step.
+- **Checking a copy** no longer says every file matches if part of the checksums file is damaged.
+- **Hidden files whose names start with `._`** are now copied and counted. macOS was leaving them out on every kind of
+  drive without saying so. The ones macOS makes itself, to hold tags on exFAT, FAT and network drives, are still left to
+  the drive.
+- **Copy What's Missing** checks for free space before it makes a new copy of a file that is the same size but different.
+- If the drive reports that it could not finish writing, the copy says so.
+- **Cancel** no longer waits for the drive to finish writing, for folder details or for checksums to be saved.
+- **Continue** after a copy was cut off now keeps the tags on folders too.
+- A queued copy names the copy that is just ahead of it, and one that never began no longer says it had started.
+- It says so if no checksums could be saved because of the names of the files.
 
 ### What's new in 1.3.4
 

@@ -130,16 +130,19 @@ final class CopyJob: ObservableObject, Identifiable {
     private var copyingBegan = false
     let saveChecksums: Bool
     let createdAt = Date()
-    private let engine = CopyEngine()
+    private let engine: CopyEngine
+    private let earlierRuns: [UUID]     // the runs this copy carries on from
     private var activity: NSObjectProtocol?
 
     init(number: Int, sources: [URL], destination: URL, resume: Bool = false,
-         saveChecksums: Bool = false) {
+         saveChecksums: Bool = false, earlierRuns: [UUID] = []) {
         self.number = number
         self.saveChecksums = saveChecksums
         self.sources = sources
         self.destination = destination
         self.resume = resume
+        self.earlierRuns = earlierRuns
+        engine = CopyEngine(earlierRuns: earlierRuns)
         startedAt = Date()
     }
 
@@ -151,10 +154,19 @@ final class CopyJob: ObservableObject, Identifiable {
         destination = URL(fileURLWithPath: copy.destination)
         resume = copy.hadStarted
         startedAt = copy.startedAt
+        earlierRuns = copy.runs ?? []
+        engine = CopyEngine()
         var report = CopyReport()
         report.interrupted = true
+        report.started = copy.hadStarted
         report.finishedAt = copy.startedAt
         self.report = report
+    }
+
+    /// The runs that may have left a temporary file behind, for the next one to remove.
+    var runs: [UUID] {
+        let ran = report == nil ? !isWaiting : (report?.started == true && report?.interrupted == false)
+        return ran ? earlierRuns + [engine.runID] : earlierRuns
     }
 
     /// What to remember if the app closes now, or nil if nothing is left to do.
@@ -167,7 +179,7 @@ final class CopyJob: ObservableObject, Identifiable {
         }
         return UnfinishedCopy(number: number, sources: sources.map { $0.path },
                               destination: destination.path, hadStarted: hadStarted,
-                              startedAt: startedAt, saveChecksums: saveChecksums)
+                              startedAt: startedAt, saveChecksums: saveChecksums, runs: runs)
     }
 
     var isRunning: Bool { report == nil }
@@ -370,7 +382,7 @@ final class CopyModel: ObservableObject {
         let resume = job.resume || job.report?.started == true || job.report?.alreadyThere == true
         if launch(CopyJob(number: job.number, sources: job.sources,
                           destination: job.destination, resume: resume,
-                          saveChecksums: job.saveChecksums)) {
+                          saveChecksums: job.saveChecksums, earlierRuns: job.runs)) {
             dismiss(job)
         }
     }
@@ -411,13 +423,19 @@ final class CopyModel: ObservableObject {
                 continue
             }
             job.isWaiting = false
+            saveUnfinished()
             job.start()
         }
     }
 
     /// The copy a queued copy is waiting for, to name it on screen.
     func waitingFor(_ job: CopyJob) -> CopyJob? {
-        jobs.filter { $0.isActive }.first ?? jobs.filter { $0.isWaiting && $0.createdAt < job.createdAt }.min { $0.createdAt < $1.createdAt }
+        guard job.isWaiting else { return nil }
+        let active = jobs.filter { $0.isActive }
+        // With the queue off, it waits only for a copy it overlaps with.
+        if !queueCopies { return active.first { conflicts(job, $0) } }
+        let ahead = jobs.filter { $0.isWaiting && $0.createdAt < job.createdAt }
+        return ahead.max { $0.createdAt < $1.createdAt } ?? active.first
     }
 
     func dismiss(_ job: CopyJob) {
@@ -818,7 +836,8 @@ struct ResultView: View {
         let size = ByteCountFormatter.string(fromByteCount: report.bytesCopied, countStyle: .file)
         let time = report.finishedAt.formatted(date: .abbreviated, time: .shortened)
         if report.interrupted {
-            return "Copy Done closed before this finished. Started \(time)"
+            return report.started ? "Copy Done closed before this finished. Started \(time)"
+                                  : "Copy Done closed before this started. Added \(time)"
         }
         var parts = [report.filesCopied == 1 ? "1 file copied" : "\(report.filesCopied.formatted()) files copied"]
         if report.filesCopied > 0 { parts[0] += " (\(size))" }
@@ -1031,10 +1050,15 @@ struct CheckResultView: View {
     private static let limit = 300
 
     private var problemLines: [String] {
-        report.problems
-            + report.changed.map { "Changed since it was copied: \($0)" }
-            + report.missing.map { "Missing: \($0)" }
-            + report.unreadable.map { "Could not read \($0)" }
+        var lines = report.problems
+        lines += report.changed.map { "Changed since it was copied: \($0)" }
+        lines += report.missing.map { "Missing: \($0)" }
+        lines += report.unreadable.map { "Could not read \($0)" }
+        if report.skippedLines > 0 && report.problems.isEmpty {
+            // First, so it is never lost in a long list.
+            lines.insert("\(report.skippedLines) line(s) in the checksums file could not be read, so the files they were for were not checked.", at: 0)
+        }
+        return lines
     }
 
     private var problemCount: Int { min(problemLines.count, CheckResultView.limit) }
@@ -1043,9 +1067,6 @@ struct CheckResultView: View {
         var list = Array(problemLines.prefix(CheckResultView.limit))
         if problemLines.count > CheckResultView.limit {
             list.append("…and \((problemLines.count - CheckResultView.limit).formatted()) more.")
-        }
-        if report.skippedLines > 0 {
-            list.append("\(report.skippedLines) line(s) in the checksums file were not checksums and were skipped.")
         }
         return list
     }
@@ -1065,6 +1086,7 @@ struct CheckResultView: View {
         if !report.changed.isEmpty { parts.append("\(report.changed.count.formatted()) changed") }
         if !report.missing.isEmpty { parts.append("\(report.missing.count.formatted()) missing") }
         if !report.unreadable.isEmpty { parts.append("\(report.unreadable.count.formatted()) could not be read") }
+        if report.skippedLines > 0 { parts.append("\(report.skippedLines.formatted()) line(s) skipped") }
         return parts.joined(separator: ", ") + ". Finished \(time)"
     }
 }

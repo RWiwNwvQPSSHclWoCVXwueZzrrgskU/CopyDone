@@ -35,18 +35,25 @@ enum ChecksumFile {
         throw CocoaError(.fileWriteFileExists)
     }
 
-    /// Lines that are not checksums, or that point outside the list's folder, are skipped.
+    /// Lines that are not checksums, or that point outside the list's folder, are skipped
+    /// and counted, because each may have been a file that now can't be checked.
     static func read(_ url: URL) throws -> (lines: [Line], skipped: Int) {
         let text = try String(contentsOf: url, encoding: .utf8)
         var lines: [Line] = []
         var skipped = 0
-        for raw in text.components(separatedBy: .newlines) where !raw.isEmpty {
-            let hash = raw.prefix(64).lowercased()
-            let rest = raw.dropFirst(64)
-            guard hash.count == 64, hash.allSatisfy({ $0.isHexDigit }),
-                  rest.hasPrefix("  ") || rest.hasPrefix(" *"), rest.count > 2
+        // Only real line endings count. A name may contain rarer ones, or start
+        // with a character that joins on to the space before it, so look at bytes.
+        for part in text.utf8.split(separator: UInt8(ascii: "\n")) {
+            var raw = Array(part)
+            if raw.last == UInt8(ascii: "\r") { raw.removeLast() }
+            if raw.starts(with: [0xEF, 0xBB, 0xBF]) { raw.removeFirst(3) }   // some editors add this
+            if raw.isEmpty { continue }
+            let space = UInt8(ascii: " "), star = UInt8(ascii: "*")
+            guard raw.count > 66, raw[64] == space, raw[65] == space || raw[65] == star,
+                  raw[..<64].allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
             else { skipped += 1; continue }
-            let path = String(rest.dropFirst(2))
+            let hash = String(decoding: raw[..<64], as: UTF8.self).lowercased()
+            let path = String(decoding: raw[66...], as: UTF8.self)
             if path.hasPrefix("/") || path.split(separator: "/").contains("..") {
                 skipped += 1
                 continue
@@ -71,7 +78,7 @@ struct CheckReport {
 
     var succeeded: Bool {
         problems.isEmpty && changed.isEmpty && missing.isEmpty && unreadable.isEmpty
-            && !cancelled && filesOK > 0
+            && skippedLines == 0 && !cancelled && filesOK > 0
     }
 }
 
@@ -114,7 +121,6 @@ final class ChecksumChecker: @unchecked Sendable {
         notify = onProgress
         defer { notify = nil }
         var report = CheckReport()
-        defer { report.finishedAt = Date() }
         check(file, report: &report)
         report.finishedAt = Date()
         return report

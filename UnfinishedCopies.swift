@@ -8,6 +8,7 @@ struct UnfinishedCopy: Codable, Equatable {
     var hadStarted: Bool      // false if nothing had been copied yet
     var startedAt: Date
     var saveChecksums: Bool?  // missing in copies remembered by Copy Done 1.0
+    var runs: [UUID]?         // name its temporary files; missing before Copy Done 1.3.5
 }
 
 /// Keeps the list of unfinished copies in a small file.
