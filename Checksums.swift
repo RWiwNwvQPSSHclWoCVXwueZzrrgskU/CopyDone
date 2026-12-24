@@ -141,10 +141,13 @@ final class ChecksumChecker: @unchecked Sendable {
         }
 
         let folder = file.deletingLastPathComponent()
-        let sizes = parsed.lines.map { line -> Double in
+        var sizes: [Double] = []
+        sizes.reserveCapacity(parsed.lines.count)
+        for line in parsed.lines {
+            if isCancelled { report.cancelled = true; return }
             var details = stat()
             let path = folder.appendingPathComponent(line.path).path
-            return lstat(path, &details) == 0 ? Double(details.st_size) : 0
+            sizes.append(lstat(path, &details) == 0 ? Double(details.st_size) : 0)
         }
         total = max(1, sizes.reduce(0) { $0 + $1 + ChecksumChecker.itemOverhead })
         startTime = now()

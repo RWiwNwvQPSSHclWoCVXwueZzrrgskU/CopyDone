@@ -34,7 +34,7 @@ enum AboutPanel {
         "Keeps a file that differs, renamed as an older copy, instead of replacing it",
         "Remembers unfinished copies after a quit, crash or power cut",
         "Cancels straight away, leaving no half-finished files",
-        "Shows speed and time left",
+        "Shows speed and time left, and how long each copy took",
         "Keeps your Mac awake while copying",
         "Keeps dates, tags, permissions and locked files where the drive allows",
         "Can save SHA-256 checksums with a copy, to check it again later without the original",
@@ -122,6 +122,9 @@ final class CopyJob: ObservableObject, Identifiable {
     @Published var isCancelling = false
     @Published var report: CopyReport?
     @Published var isWaiting = false    // queued behind another copy
+    /// When this run began, not counting time in the queue, and how long it took in the end.
+    @Published private(set) var runningSince: Date?
+    @Published private(set) var timeTaken: TimeInterval?
 
     /// Called when what needs to be remembered about this copy may have changed.
     var onChange: () -> Void = {}
@@ -132,17 +135,22 @@ final class CopyJob: ObservableObject, Identifiable {
     let createdAt = Date()
     private let engine: CopyEngine
     private let earlierRuns: [UUID]     // the runs this copy carries on from
+    let volumes: [String: String]       // which drive each path was on when it was set up
+    private(set) var clockAtStart = 0.0
     private var activity: NSObjectProtocol?
 
     init(number: Int, sources: [URL], destination: URL, resume: Bool = false,
-         saveChecksums: Bool = false, earlierRuns: [UUID] = []) {
+         saveChecksums: Bool = false, earlierRuns: [UUID] = [],
+         volumes: [String: String] = [:]) {
         self.number = number
         self.saveChecksums = saveChecksums
         self.sources = sources
         self.destination = destination
         self.resume = resume
         self.earlierRuns = earlierRuns
-        engine = CopyEngine(earlierRuns: earlierRuns)
+        // What was known before counts, not what is connected now.
+        self.volumes = CopyEngine.volumeIDs(of: sources + [destination]).merging(volumes) { $1 }
+        engine = CopyEngine(earlierRuns: earlierRuns, volumes: self.volumes)
         startedAt = Date()
     }
 
@@ -155,6 +163,7 @@ final class CopyJob: ObservableObject, Identifiable {
         resume = copy.hadStarted
         startedAt = copy.startedAt
         earlierRuns = copy.runs ?? []
+        volumes = copy.volumes ?? [:]
         engine = CopyEngine()
         var report = CopyReport()
         report.interrupted = true
@@ -179,7 +188,8 @@ final class CopyJob: ObservableObject, Identifiable {
         }
         return UnfinishedCopy(number: number, sources: sources.map { $0.path },
                               destination: destination.path, hadStarted: hadStarted,
-                              startedAt: startedAt, saveChecksums: saveChecksums, runs: runs)
+                              startedAt: startedAt, saveChecksums: saveChecksums, runs: runs,
+                              volumes: volumes)
     }
 
     var isRunning: Bool { report == nil }
@@ -193,6 +203,8 @@ final class CopyJob: ObservableObject, Identifiable {
     var title: String { "Copy \(number): \(route)" }
 
     func start() {
+        runningSince = Date()
+        clockAtStart = steadyClock()
         // Stops the Mac going to sleep on its own during a long copy.
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying files")
@@ -244,6 +256,7 @@ final class CopyJob: ObservableObject, Identifiable {
     private func finish(_ result: CopyReport) {
         if let activity = activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        timeTaken = steadyClock() - clockAtStart
         report = result
         onChange()
         if !result.cancelled {
@@ -382,7 +395,8 @@ final class CopyModel: ObservableObject {
         let resume = job.resume || job.report?.started == true || job.report?.alreadyThere == true
         if launch(CopyJob(number: job.number, sources: job.sources,
                           destination: job.destination, resume: resume,
-                          saveChecksums: job.saveChecksums, earlierRuns: job.runs)) {
+                          saveChecksums: job.saveChecksums, earlierRuns: job.runs,
+                          volumes: job.volumes)) {
             dismiss(job)
         }
     }
@@ -491,7 +505,7 @@ struct ContentView: View {
                 }
             }
         }
-        .frame(minWidth: 640, minHeight: 540)
+        .frame(minWidth: 740, minHeight: 540)
         .background(Color(NSColor.underPageBackgroundColor))
     }
 
@@ -537,6 +551,7 @@ struct ContentView: View {
                     Label("Check a Copy…", systemImage: "checkmark.shield")
                 }
                 .controlSize(.large)
+                .fixedSize()       // never cut the words short
                 Button {
                     model.start()
                 } label: {
@@ -545,6 +560,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .fixedSize()
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.canStart)
             }
@@ -657,7 +673,8 @@ struct JobView: View {
                     }
                 }
             } else {
-                ProgressSection(progress: job.progress, isCancelling: job.isCancelling)
+                ProgressSection(progress: job.progress, isCancelling: job.isCancelling, since: job.runningSince,
+                                clockAtStart: job.clockAtStart, isCopy: true)
             }
         }
         .padding(16)
@@ -665,17 +682,53 @@ struct JobView: View {
     }
 }
 
+/// Seconds on a clock that nobody can set, and that keeps going while the Mac is
+/// asleep. The time of day can be changed in the middle of a copy.
+func steadyClock() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
+
+/// Like a stopwatch: 0:07, 12:34 or 5:03:21.
+func elapsedText(_ interval: TimeInterval) -> String {
+    let seconds = Int(max(interval, 0) + 0.05)     // a tick can arrive a hair early
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
+    return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest)
+                     : String(format: "%d:%02d", minutes, rest)
+}
+
+/// The stopwatch after it has stopped, kept with the result.
+struct TimeTakenLabel: View {
+    let time: TimeInterval
+
+    var body: some View {
+        Label("Total time \(elapsedText(time))", systemImage: "stopwatch")
+            .font(.callout.monospacedDigit())
+            .foregroundColor(.secondary)
+    }
+}
+
 /// A progress bar with the phase, percentage, current file, speed and time left.
 struct ProgressSection: View {
     let progress: CopyProgress
     let isCancelling: Bool
+    let since: Date?
+    let clockAtStart: Double
+    var isCopy = false      // a copy has two steps, a check of one has only one
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(isCancelling ? "Cancelling…" : progress.phase)
+                Text(isCancelling ? "Cancelling…" : phase)
                     .font(.subheadline.weight(.semibold))
                 Spacer()
+                if let since = since {
+                    // Counts up once a second by itself, even while one big file is being copied.
+                    TimelineView(.periodic(from: since, by: 1)) { _ in
+                        Label(elapsedText(steadyClock() - clockAtStart), systemImage: "stopwatch")
+                    }
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .help("Time so far")
+                    .padding(.trailing, 8)
+                }
                 Text("\(Int(fraction * 100))%")
                     .font(.subheadline.monospacedDigit())
                     .foregroundColor(.secondary)
@@ -689,6 +742,21 @@ struct ProgressSection: View {
             }
             .font(.callout)
             .foregroundColor(.secondary)
+            if isCopy && !isCancelling {
+                Text("Keep the drives connected until both steps have finished.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    /// The bar is about halfway when the copying ends, so say what each half is.
+    private var phase: String {
+        guard isCopy else { return progress.phase }
+        switch progress.phase {
+        case "Copying", "Finishing writing": return progress.phase + " (step 1 of 2)"
+        case "Checking", "Comparing totals", "Saving checksums": return progress.phase + " (step 2 of 2)"
+        default: return progress.phase      // starting or counting
         }
     }
 
@@ -791,13 +859,16 @@ struct ResultView: View {
                         .font(.callout)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if report.started, let time = job.timeTaken {
+                        TimeTakenLabel(time: time)
+                    }
                 }
             }
             if let original = report.original, let copy = report.copy {
                 TotalsView(original: original, copy: copy)
             }
             if !messages.isEmpty {
-                MessageList(messages: messages, problemCount: report.problems.count)
+                MessageList(messages: messages, problemCount: report.problems.count + report.warnings.count)
             }
             HStack {
                 if report.filesCopied + report.filesAlreadyThere > 0 {
@@ -825,7 +896,7 @@ struct ResultView: View {
         }
     }
 
-    private var messages: [String] { report.problems + report.notes }
+    private var messages: [String] { report.problems + report.warnings + report.notes }
 
     private var retryTitle: String {
         if report.alreadyThere { return "Copy What's Missing" }
@@ -854,17 +925,18 @@ extension CopyReport {
         if interrupted { return "Copy interrupted" }
         if cancelled { return "Copy cancelled" }
         if !started { return "Copy not started" }
+        if succeeded && !warnings.isEmpty { return "Copy completed, with a warning" }
         return succeeded ? "Copy completed successfully" : "Copy finished with problems"
     }
 
     var symbol: String {
         if cancelled { return "minus.circle.fill" }
-        return succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+        return succeeded && warnings.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
     }
 
     var color: Color {
         if cancelled { return .gray }
-        return succeeded ? .green : .orange
+        return succeeded && warnings.isEmpty ? .green : .orange
     }
 }
 
@@ -931,8 +1003,11 @@ final class CheckJob: ObservableObject, Identifiable {
     @Published var progress = CopyProgress(phase: "Starting", currentName: "", fraction: 0)
     @Published var isCancelling = false
     @Published var report: CheckReport?
+    @Published private(set) var runningSince: Date?
+    @Published private(set) var timeTaken: TimeInterval?
 
     private let checker = ChecksumChecker()
+    private(set) var clockAtStart = 0.0
     private var activity: NSObjectProtocol?
 
     init(number: Int, copyNumber: Int?, file: URL) {
@@ -952,6 +1027,8 @@ final class CheckJob: ObservableObject, Identifiable {
     }
 
     func start() {
+        runningSince = Date()
+        clockAtStart = steadyClock()
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled], reason: "Checking files")
         let checker = self.checker
@@ -976,6 +1053,7 @@ final class CheckJob: ObservableObject, Identifiable {
     private func finish(_ result: CheckReport) {
         if let activity = activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        timeTaken = steadyClock() - clockAtStart
         report = result
         if !result.cancelled {
             NSSound(named: result.succeeded ? "Glass" : "Basso")?.play()
@@ -1005,7 +1083,8 @@ struct CheckJobView: View {
             if let report = job.report {
                 CheckResultView(job: job, report: report, onDismiss: onDismiss)
             } else {
-                ProgressSection(progress: job.progress, isCancelling: job.isCancelling)
+                ProgressSection(progress: job.progress, isCancelling: job.isCancelling, since: job.runningSince,
+                                clockAtStart: job.clockAtStart)
             }
         }
         .padding(16)
@@ -1030,6 +1109,9 @@ struct CheckResultView: View {
                         .font(.callout)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if report.problems.isEmpty, let time = job.timeTaken {
+                        TimeTakenLabel(time: time)
+                    }
                 }
             }
             if !messages.isEmpty {

@@ -254,9 +254,30 @@ for path in args.dropFirst(2) {
             && r.notes.contains { $0.contains("left out") } == isExFAT,
           "macOS's own ._ files are copied, or it says they were left out", "copied \(r.filesCopied), " + describe(r))
 
+    // Another drive with the same name
+    let twin = destination.appendingPathComponent("Twin")
+    try fm.createDirectory(at: twin, withIntermediateDirectories: false)
+    let note = source.appendingPathComponent("note.txt")
+    if CopyEngine.volumeID(of: twin) != nil {
+        for wrong in [twin, note] {
+            r = CopyEngine(volumes: [wrong.path: "another drive"])
+                .run(sources: [note], destination: twin, resume: true) { _ in }
+            check(!r.started && !r.alreadyThere && r.problems.count == 1 && r.problems[0].contains("different drive")
+                    && names(twin).isEmpty, "a different drive with the same name is refused", describe(r))
+        }
+    } else {
+        print("  note  this drive has no ID of its own")
+    }
+    r = CopyEngine(volumes: CopyEngine.volumeIDs(of: [note, twin])).run(sources: [note], destination: twin, resume: true) { _ in }
+    check(r.succeeded && r.filesCopied == 1 && r.warnings.isEmpty, "the same drive is recognised", describe(r))
+
     // Checksum lists
     var text = try String(contentsOf: list, encoding: .utf8)
     let damaged = sums.appendingPathComponent("damaged.sha256")
+    let stopped = ChecksumChecker()
+    stopped.cancel()
+    later = stopped.run(checksums: list) { _ in }
+    check(later.cancelled && later.filesOK == 0, "a check can be cancelled before it has begun", "\(later)")
     text = text.split(separator: "\n").filter { $0.hasSuffix("/empty") || $0.hasSuffix("/big.bin") }.joined(separator: "\n")
     try Data(text.utf8).write(to: damaged)
     later = ChecksumChecker().run(checksums: damaged) { _ in }

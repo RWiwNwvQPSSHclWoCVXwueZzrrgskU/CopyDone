@@ -1,4 +1,4 @@
-## Copy Done 1.3.5
+## Copy Done 1.4
 
 A file copier for your Mac that tells you clearly when a copy has finished, and checks that it worked.
 
@@ -73,6 +73,17 @@ To copy into protected places such as Desktop, Documents or an external drive, c
 - **Symbolic links** are copied as links, not as the files they point to.
 - Files that change during the copy may fail the check. Quit apps such as Photos before copying their libraries.
 - It copies your own files, but won't make a bootable copy of macOS.
+
+### What's new in 1.4
+
+- **A timer** counts up while something is being copied or checked. It stops when it finishes, and the total time stays
+  with the result until you dismiss it. Time spent waiting in the queue isn't counted.
+- **Step 1 of 2 and step 2 of 2** show whether it is copying or checking. The bar is about halfway when the copying ends,
+  because every file is then read back and checked.
+- **Continue and Try Again** make sure they have the same drives as before, not others with the same names.
+- If a drive can't confirm that it has finished writing, the result shows a clear warning instead of a small note.
+- The time left is steadier. It goes by the last minute, not the last ten seconds.
+- A check of a copy can be cancelled right from the start, and button names are never cut short.
 
 ### What's new in 1.3.5
 

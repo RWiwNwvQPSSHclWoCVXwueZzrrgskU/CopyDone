@@ -18,6 +18,7 @@ struct CopyReport {
     var copy: Tally?
     var checksumFiles: [String] = []   // names of checksum files saved beside the copy
     var problems: [String] = []
+    var warnings: [String] = []   // every file matched, but there is something you should do
     var notes: [String] = []      // worth knowing, but nothing went wrong
     var alreadyThere = false      // refused only because the items exist
     var cancelled = false
@@ -155,6 +156,9 @@ final class CopyEngine: @unchecked Sendable {
     let runID: UUID
     /// The runs this one carries on from, whose leftovers it may remove.
     private let earlierRuns: [UUID]
+    /// Which drive each item and the destination were on when this copy was first
+    /// set up, by path. Two drives can have the same name, and so the same path.
+    private let volumes: [String: String]
     private var tidiedFolders = Set<String>()
     private var notingCompanions = false
     private var companionsLeftOut = 0
@@ -187,9 +191,28 @@ final class CopyEngine: @unchecked Sendable {
     private var samples: [Sample] = []
     private var lastSent = 0.0
 
-    init(runID: UUID = UUID(), earlierRuns: [UUID] = []) {
+    init(runID: UUID = UUID(), earlierRuns: [UUID] = [], volumes: [String: String] = [:]) {
+        self.volumes = volumes
         self.runID = runID
         self.earlierRuns = earlierRuns
+    }
+
+    /// Tells drives with the same name apart. Nil if it isn't there, or doesn't say.
+    static func volumeID(of url: URL) -> String? {
+        // A new URL, because URLs remember old answers.
+        let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.volumeUUIDStringKey])
+        return values?.volumeUUIDString
+    }
+
+    static func volumeIDs(of urls: [URL]) -> [String: String] {
+        var found: [String: String] = [:]
+        for url in urls { found[url.path] = volumeID(of: url) }
+        return found
+    }
+
+    private func isOnAnotherDrive(_ url: URL) -> Bool {
+        guard let before = volumes[url.path], let current = CopyEngine.volumeID(of: url) else { return false }
+        return before != current
     }
 
     deinit {
@@ -362,7 +385,7 @@ final class CopyEngine: @unchecked Sendable {
             if [.EIO, .ENOSPC, .EDQUOT, .ENXIO, .ENODEV, .EROFS].contains(code) {
                 report.problems.append("The drive could not finish writing: \(reason)")
             } else {
-                report.notes.append("The drive could not confirm that it had finished writing (\(reason)). Eject it before you unplug it, and use Copy What's Missing if you want to check it again.")
+                report.warnings.append("Every file was checked, but the drive could not confirm that it had finished writing (\(reason)). Eject it before you unplug it, and use Copy What's Missing if you want to check it again.")
             }
         }
 
@@ -559,6 +582,10 @@ final class CopyEngine: @unchecked Sendable {
             refuse("The destination folder is not available. Is the drive still connected?")
             return result
         }
+        if isOnAnotherDrive(destination) {
+            refuse("This is a different drive from the one this copy was set up for, although it has the same name. Connect the other drive and try again. To copy onto this one instead, dismiss this and start a new copy.")
+            return result
+        }
         var names = Set<String>()
         let destinationPath = destination.resolvingSymlinksInPath().path
 
@@ -569,6 +596,10 @@ final class CopyEngine: @unchecked Sendable {
 
             guard let original = info(source.path) else {
                 refuse("\"\(name)\" is no longer available.")
+                continue
+            }
+            if isOnAnotherDrive(source) {
+                refuse("\"\(name)\" is on a different drive from the one this copy was set up with, although it has the same name. Connect the other drive and try again, or start a new copy.")
                 continue
             }
             if !names.insert(comparable(name)).inserted {
@@ -922,15 +953,20 @@ final class CopyEngine: @unchecked Sendable {
         let time = now()
         lastSent = time
         samples.append(Sample(time: time, bytes: bytesMoved, work: pacedDone))
-        samples.removeAll { time - $0.time > 10 }
+        samples.removeAll { time - $0.time > 60 }
 
         var progress = CopyProgress(phase: phase, currentName: currentName,
                                     fraction: workDone / workTotal)
+        // The speed is how fast it is going now. The time left goes by the last
+        // minute, so a run of small or large files doesn't make it jump about.
+        if let recent = samples.first(where: { time - $0.time <= 10 }) {
+            let seconds = time - recent.time
+            if seconds >= 1, bytesMoved > recent.bytes {
+                progress.bytesPerSecond = (bytesMoved - recent.bytes) / seconds
+            }
+        }
         if let first = samples.first {
             let seconds = time - first.time
-            if seconds >= 1, bytesMoved > first.bytes {
-                progress.bytesPerSecond = (bytesMoved - first.bytes) / seconds
-            }
             if seconds >= 3, pacedDone > first.work {
                 progress.secondsLeft = max(0, workTotal - workDone) / ((pacedDone - first.work) / seconds)
             }
